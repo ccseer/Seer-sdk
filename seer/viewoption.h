@@ -46,16 +46,39 @@ enum ViewCommandValue_StateChange : uchar {
 };
 
 namespace ViewOptionsKeys {
-// property(ViewOptionsInternal::kKeyIsMainWnd).toBool();
-inline constexpr const char *kKeyIsMainWnd     = "is_main_wnd";
-inline constexpr const char *kKeyWndIndex      = "wnd_index";
-inline constexpr const char *kKeySizeMax       = "size_max_viewer";
-inline constexpr const char *kKeySizeMin       = "size_min_viewer";
-inline constexpr const char *kKeyPluginMeta    = "plugin_meta";
+// Standard keys stored in ViewOptions::property() / ViewOptionsPrivate::extras.
+// Read via: options->property(ViewOptionsKeys::kKey...).to<Type>()
+
+// bool: true if hosted in the main preview window; false for separated windows.
+inline constexpr const char *kKeyIsMainWnd = "is_main_wnd";
+
+// int: host-assigned index identifying the preview window hosting this viewer.
+inline constexpr const char *kKeyWndIndex = "wnd_index";
+
+// QSize: maximum content-area size (device pixels) for content-driven sizing.
+inline constexpr const char *kKeySizeMax = "size_max_viewer";
+
+// QSize: minimum content-area size (device pixels) for the viewer.
+inline constexpr const char *kKeySizeMin = "size_min_viewer";
+
+// QSize: predetermined final content-area size (device pixels) when the window
+// size is already fixed before load (e.g. Fixed window-size policy, locked or
+// fullscreen window, or pending IPC rect/fullscreen). Invalid/empty when window
+// size is content-driven (Auto/AutoBounded). Use to decode or compute initial
+// zoom for the final viewport and avoid a post-show resize jump.
+inline constexpr const char *kKeySizeTarget = "size_target_viewer";
+
+// QVariantMap: host-populated plugin metadata record for plugin-backed viewers.
+inline constexpr const char *kKeyPluginMeta = "plugin_meta";
+
+// int: preview plugin interface version negotiated by the host (e.g. 2, 3).
 inline constexpr const char *kKeyPluginVersion = "plugin_version";
-inline constexpr const char *kKeyPluginCmd     = "plugin_cmd";
+
+// QStringList: configured command-line arguments for plugin-backed viewers.
+inline constexpr const char *kKeyPluginCmd = "plugin_cmd";
+
+// QVariantMap: optional one-shot context passed via VCT_LoadViewerWithContext.
 inline constexpr const char *kKeyViewerContext = "viewer_context";
-// Initial content-area size selected by the host for a Custom preview policy.
 }  // namespace ViewOptionsKeys
 
 // Private implementation (inline, header-only)
