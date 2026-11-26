@@ -9,6 +9,16 @@
 //   3. Synchronous WM_COPYDATA JSON-RPC 2.0 transport (SEER_V2_REQUEST = 6000).
 //
 // Link dependencies: User32.lib, Advapi32.lib (auto-linked on MSVC below).
+//
+// Protocol invariants enforced by Seer:
+//   - Pipe frames are UTF-8 JSON-RPC 2.0 objects terminated by '\n' (max 64 KiB, no BOM,
+//     no batch arrays, "params" must be an object, unknown keys return -32602).
+//   - Pipe names are session-scoped (current Windows session only).
+//   - Over WM_COPYDATA (6000), Seer sends SEER_V2_RESPONSE (6001) synchronously to replyHwnd during SendMessageTimeout;
+//     SendMessageTimeout returning true means accepted, not succeeded.
+//
+// Threading: PipeClient is blocking and single-threaded; unexpected/event frames during
+// call() invoke the event callback on the calling thread.
 
 #include <Windows.h>
 #include <aclapi.h>
@@ -30,8 +40,10 @@
 
 namespace seer::v2 {
 
+// Hard per-frame cap (including '\n') shared by pipe and WM_COPYDATA transports.
 inline constexpr DWORD kMaxFrameBytes = 64 * 1024;
-// Omit GENERIC_WRITE (which includes FILE_CREATE_PIPE_INSTANCE / 0x4).
+// Exact access mask granted by the server DACL (0x0012018B); omits GENERIC_WRITE
+// because GENERIC_WRITE includes FILE_CREATE_PIPE_INSTANCE (0x4) and fails CreateFileW.
 inline constexpr DWORD kClientDesiredAccess =
     READ_CONTROL | SYNCHRONIZE | FILE_READ_DATA | FILE_READ_EA | FILE_READ_ATTRIBUTES | FILE_WRITE_DATA | FILE_WRITE_ATTRIBUTES;
 
@@ -89,6 +101,8 @@ inline bool createWellKnownSidBuf(WELL_KNOWN_SID_TYPE type, std::vector<BYTE>& o
     return true;
 }
 
+// Fail-closed server identity check to reject pipe squatters: must run in our
+// Windows session and be owned by our user, Administrators, or SYSTEM (elevated Seer).
 inline bool verifyPipeServer(HANDLE pipeHandle, DWORD expectedSessionId, DWORD* outErr)
 {
     ULONG serverSessionId = 0;
@@ -139,7 +153,8 @@ inline bool verifyPipeServer(HANDLE pipeHandle, DWORD expectedSessionId, DWORD* 
     return true;
 }
 
-// Extract top-level JSON integer "id" without confusing nested "id" / "sessionId" fields.
+// Match top-level unsigned integer "id" at brace depth 1 (avoids nested "id" / "sessionId").
+// Frames without one (events/notifications) return false.
 inline bool extractTopLevelUintId(const std::string& json, std::uint64_t& outId)
 {
     int depth = 0;
@@ -193,6 +208,7 @@ inline bool extractTopLevelUintId(const std::string& json, std::uint64_t& outId)
     return false;
 }
 
+// Omit "sessionId" when empty: Seer rejects "sessionId": "" with -32602.
 inline std::string appendOptionalSessionId(const std::string& sessionId)
 {
     return sessionId.empty() ? std::string() : (std::string(R"("sessionId":")") + sessionId + "\"");
@@ -286,6 +302,7 @@ inline std::wstring pipeNameForCurrentSession(DWORD* outSessionId = nullptr)
     return std::wstring(SEER_PIPE_NAME_PREFIX) + std::to_wstring(sessionId);
 }
 
+// paramsJson must be a JSON object (batch arrays and positional params return -32600).
 inline std::string buildRequest(std::uint64_t id, const std::string& method, const std::string& paramsJson = "{}")
 {
     return std::string(R"({"jsonrpc":"2.0","id":)") + std::to_string(id) + R"(,"method":")" +
@@ -297,6 +314,8 @@ inline HWND findSeerWindow()
     return FindWindowW(SEER_CLASS_NAME, nullptr);
 }
 
+// Dynamic explorer registration (SEER_REGISTER_EXPLORER / 4002; cbData must be 8).
+// Re-register on SEER_CORE_READY, as a Seer restart clears dynamic registrations.
 inline bool registerExplorer(HWND seerHwnd, HWND myTopHwnd, DWORD timeoutMs = 500)
 {
     if (!seerHwnd || !myTopHwnd) {
@@ -333,6 +352,7 @@ inline bool unregisterExplorer(HWND seerHwnd, HWND myTopHwnd, DWORD timeoutMs = 
     return result != 0;
 }
 
+// Reply to SEER_REQUEST_PATH (4000) directly from the message handler within the short host timeout.
 inline bool replyExplorerPath(HWND seerHwnd, HWND myTopHwnd, const std::wstring& absPath, DWORD timeoutMs = 150)
 {
     if (!seerHwnd || !myTopHwnd || absPath.empty()) {
@@ -346,6 +366,8 @@ inline bool replyExplorerPath(HWND seerHwnd, HWND myTopHwnd, const std::wstring&
                                SMTO_ABORTIFHUNG, timeoutMs, nullptr) != 0;
 }
 
+// JSON-RPC 2.0 over WM_COPYDATA (6000); must be called on the thread owning replyHwnd.
+// Returns true if Seer accepted the request (the JSON response arrives via SEER_V2_RESPONSE / 6001).
 inline bool sendV2JsonRpc(HWND seerHwnd,
                           HWND replyHwnd,
                           const std::string& jsonUtf8,
@@ -370,16 +392,23 @@ inline bool sendV2JsonRpc(HWND seerHwnd,
     return res != 0;
 }
 
+// Optional overrides for seer.preview.open (unset fields are omitted).
 struct OpenOptions {
+    // "main" | "separated" | "pinned" | "standalone" (standalone rejects rect/focus/viewer).
     std::string mode = "main";
+    // "toggle" | "noop"; valid only with mode "main".
     std::string ifAlreadyOpen;
+    // Physical pixels; clamped to work area and min size, and disables content-fit auto-resize.
     std::optional<RECT> rect;  // left, top, right, bottom -> serialized as x, y, width, height
     std::optional<bool> fullscreen;
-    std::optional<bool> focus;
+    std::optional<bool> focus;  // Rejected in "standalone" mode.
     std::optional<std::uint64_t> seekMs;
-    std::string viewer;
+    std::string viewer;         // Rejected in "standalone" mode; unknown/disabled returns -32602.
 };
 
+// Blocking, single-threaded JSON-RPC client for the current session's Seer pipe.
+// Not copyable; movable. Events are only dispatched while call() or recvFrame() is running;
+// clients needing idle event delivery must run a dedicated reader thread.
 class PipeClient {
 public:
     using EventCallback = std::function<void(const std::string&)>;
@@ -414,8 +443,11 @@ public:
         return *this;
     }
 
+    // Invoked synchronously inside call() for async event frames; keep short.
     void setEventCallback(EventCallback cb) { m_onEvent = std::move(cb); }
 
+    // Connects to the session pipe and verifies the server. overlapped=true still waits
+    // synchronously per transfer (changing the completion model, not blocking behavior).
     bool connect(bool overlapped = false, DWORD* outWin32Error = nullptr)
     {
         disconnect();
@@ -429,6 +461,7 @@ public:
             return false;
         }
 
+        // SECURITY_SQOS_PRESENT activates SECURITY_IDENTIFICATION so the server cannot impersonate us.
         const DWORD flags =
             SECURITY_SQOS_PRESENT | SECURITY_IDENTIFICATION | (overlapped ? FILE_FLAG_OVERLAPPED : 0);
         HANDLE rawPipe =
@@ -445,6 +478,7 @@ public:
             return false;
         }
 
+        // Message mode preserves one JSON frame per server write across recvFrame().
         DWORD mode = PIPE_READMODE_MESSAGE;
         if (!SetNamedPipeHandleState(rawPipe, &mode, nullptr, nullptr)) {
             if (outWin32Error) {
@@ -471,6 +505,7 @@ public:
     bool isConnected() const noexcept { return m_pipe != INVALID_HANDLE_VALUE; }
     HANDLE handle() const noexcept { return m_pipe; }
 
+    // Appends the mandatory '\n'; framed length must not exceed kMaxFrameBytes.
     bool sendFrame(const std::string& jsonLine, DWORD* outWin32Error = nullptr)
     {
         if (m_pipe == INVALID_HANDLE_VALUE || jsonLine.empty() || jsonLine.size() > kMaxFrameBytes) {
@@ -528,6 +563,7 @@ public:
         return written == framed.size();
     }
 
+    // Reads one message-mode frame (reassembling ERROR_MORE_DATA chunks up to kMaxFrameBytes) and strips CR/LF.
     bool recvFrame(std::string& outLine, DWORD* outWin32Error = nullptr)
     {
         outLine.clear();
@@ -596,6 +632,7 @@ public:
         return true;
     }
 
+    // Sends one request and blocks until the matching id arrives (routing events to m_onEvent).
     bool call(const std::string& method,
               const std::string& paramsJson,
               std::string& outResponseJson,
@@ -628,6 +665,7 @@ public:
         }
     }
 
+    // Exempt from license/active gates; doubles as a readiness probe after connect().
     bool callGetInfo(std::string& outResp, DWORD* outErr = nullptr)
     {
         return call("seer.getInfo", "{}", outResp, nullptr, outErr);
@@ -644,6 +682,7 @@ public:
         return call("seer.viewers.list", params, outResp, nullptr, outErr);
     }
 
+    // path must be absolute, a file:// URI, or a registered virtual scheme.
     bool callPreviewOpen(const std::wstring& path,
                          const OpenOptions& opts,
                          std::string& outResp,
@@ -679,6 +718,7 @@ public:
         return call("seer.preview.open", params, outResp, nullptr, outErr);
     }
 
+    // Empty sessionId targets the main window (idempotent); pinned windows return -32003.
     bool callPreviewClose(const std::string& sessionId, std::string& outResp, DWORD* outErr = nullptr)
     {
         return call("seer.preview.close", "{" + detail::appendOptionalSessionId(escapeJson(sessionId)) + "}", outResp,
@@ -708,6 +748,7 @@ public:
         return call("seer.preview.switchViewer", "{" + inner + "}", outResp, nullptr, outErr);
     }
 
+    // Returns -32004 when hidden, unloaded, or not in a reloadable state.
     bool callReload(const std::string& sessionId, std::string& outResp, DWORD* outErr = nullptr)
     {
         return call("seer.preview.reload", "{" + detail::appendOptionalSessionId(escapeJson(sessionId)) + "}", outResp,
@@ -737,6 +778,7 @@ public:
                     outResp, nullptr, outErr);
     }
 
+    // Full Inspector groups; preview.propertiesUpdated carries only a summary due to the 64 KiB cap.
     bool callGetProperties(const std::string& sessionId, std::string& outResp, DWORD* outErr = nullptr)
     {
         return call("seer.preview.getProperties", "{" + detail::appendOptionalSessionId(escapeJson(sessionId)) + "}",
@@ -749,6 +791,7 @@ public:
                     outResp, nullptr, outErr);
     }
 
+    // When flagged closeAfterSuccess, the host hides the window asynchronously after launch.
     bool callTriggerControl(const std::string& sessionId,
                             const std::string& controlId,
                             std::string& outResp,
@@ -761,6 +804,7 @@ public:
         return call("seer.preview.triggerControl", "{" + inner + "}", outResp, nullptr, outErr);
     }
 
+    // Pinning is one-way (no unpin counterpart); returns -32004 when hidden.
     bool callWindowPin(const std::string& sessionId, std::string& outResp, DWORD* outErr = nullptr)
     {
         return call("seer.window.pin", "{" + detail::appendOptionalSessionId(escapeJson(sessionId)) + "}", outResp,
@@ -773,6 +817,7 @@ public:
                     nullptr, outErr);
     }
 
+    // rect is in physical pixels, clamped to work area/min size; does not persist geometry.
     bool callWindowSetBounds(const std::string& sessionId,
                              const RECT& rect,
                              std::string& outResp,
@@ -812,6 +857,7 @@ public:
         return call("seer.window.setInspector", "{" + inner + "}", outResp, nullptr, outErr);
     }
 
+    // Pipe transport only (WM_COPYDATA 6000 returns -32005).
     bool callEventsSubscribe(const std::vector<std::string>& events,
                              std::string& outResp,
                              DWORD* outErr = nullptr)
@@ -826,6 +872,7 @@ public:
         return callEventsList("seer.events.unsubscribe", events, outResp, outErr);
     }
 
+    // topHwnd is serialized as uint32 (Windows USER handles are 32-bit values).
     bool callExplorerRegister(HWND topHwnd,
                               const std::string& name,
                               std::string& outResp,

@@ -6,24 +6,32 @@
 #include <QVariant>
 #include <QVariantHash>
 
+// Command channel from a viewer back to the host (ViewerBase::sigCommand).
+// 0..8 act on the current window; >= 9 replace what the window shows
+// (VCT_LoadWindowWithNewPath is pinned to 10 to reserve room below it).
 enum ViewCommandType : int {
+    // ViewerBase::load() emits VCV_Loading; only the loading viewer's state changes apply.
     VCT_StateChange = 0,        // ViewCommandValue_StateChange
     VCT_OpenByDefaultSoftware,  // const QString& path
     VCT_RevealInExplorer,       // const QString& path
     VCT_AppendProperty,         // const QVector<QPair<QString, QString>>&
 
     VCT_WiggleWindow,
-    VCT_ResizeWindow,
+    // Total window size in device pixels (including chrome); keeps window center.
+    VCT_ResizeWindow,           // const QSize& size
     VCT_HideWindow,
 
-    VCT_ShowToastMsg,  // const QString& msg
+    VCT_ShowToastMsg,           // const QString& msg
     VCT_HideToastMsg,
 
+    // Re-selects a viewer for another path while keeping the current session's source identity.
     // the file property remains the same
     VCT_LoadViewerWithNewPath,  // const QString& path
+    // Full window reload; rebuilds the session and source identity.
     // the file property changes
     VCT_LoadWindowWithNewPath = 10,  // const QString& path
 
+    // Switches the current file to viewer_name; unknown names fall back to the property-only viewer.
     VCT_LoadViewerWithNewType,  // const QString& viewer_name
 
     VCT_LoadSeparated,  // const QString& path
@@ -32,6 +40,7 @@ enum ViewCommandType : int {
     //  {"viewer": target viewer name},
     //  {"context": QVariantMap data passed to the target viewer}
     // }
+    // Like VCT_LoadViewerWithNewType, plus one-shot "context" delivered as kKeyViewerContext.
     VCT_LoadViewerWithContext,
 
     // --------------------
@@ -40,48 +49,50 @@ enum ViewCommandType : int {
 
 enum ViewCommandValue_StateChange : uchar {
     // VCV_None = 0,
-    VCV_Loading,
-    VCV_Loaded,
-    VCV_Error
+    VCV_Loading,  // Emitted by ViewerBase::load() before loadImpl()
+    VCV_Loaded,   // Content ready and getContentSize() is final; triggers sizing/show
+    VCV_Error     // Load failed; host falls back to previous viewer or error page
 };
 
 namespace ViewOptionsKeys {
-// Standard keys stored in ViewOptions::property() / ViewOptionsPrivate::extras.
+// Standard keys in ViewOptions::property() / ViewOptionsPrivate::extras.
 // Read via: options->property(ViewOptionsKeys::kKey...).to<Type>()
+//
+// Keys may be absent on older hosts; fall back to typed defaults.
+// All sizes are in device pixels.
 
-// bool: true if hosted in the main preview window; false for separated windows.
+// bool: true for the main preview window; false for separated and pinned windows.
 inline constexpr const char *kKeyIsMainWnd = "is_main_wnd";
 
-// int: host-assigned index identifying the preview window hosting this viewer.
+// int: host-assigned index of the hosting window (0 = main; unique only among live windows).
 inline constexpr const char *kKeyWndIndex = "wnd_index";
 
 // QSize: maximum content-area size (device pixels) for content-driven sizing.
 inline constexpr const char *kKeySizeMax = "size_max_viewer";
 
-// QSize: minimum content-area size (device pixels) for the viewer.
+// QSize: minimum content-area size (device pixels); empty means no extra viewer-specific content minimum.
 inline constexpr const char *kKeySizeMin = "size_min_viewer";
 
-// QSize: predetermined final content-area size (device pixels) when the window
-// size is already fixed before load (e.g. Fixed window-size policy, locked or
-// fullscreen window, or pending IPC rect/fullscreen). Invalid/empty when window
-// size is content-driven (Auto/AutoBounded). Use to decode or compute initial
-// zoom for the final viewport and avoid a post-show resize jump.
+// QSize: predetermined final content-area size (device pixels) when window size is fixed
+// before load (Fixed policy, locked/fullscreen window, or pending IPC rect/fullscreen).
+// Invalid/empty for content-driven sizing (Auto/AutoBounded). Overrides kKeySizeMax / kKeySizeMin when valid.
 inline constexpr const char *kKeySizeTarget = "size_target_viewer";
 
-// QVariantMap: host-populated plugin metadata record for plugin-backed viewers.
+// QVariantMap: host-populated plugin metadata for Legacy-contract DLL plugins (unset for canonical packages).
 inline constexpr const char *kKeyPluginMeta = "plugin_meta";
 
-// int: preview plugin interface version negotiated by the host (e.g. 2, 3).
+// int: negotiated preview plugin interface version (e.g. 2 or 3) for Legacy-contract DLL plugins (unset for canonical packages).
 inline constexpr const char *kKeyPluginVersion = "plugin_version";
 
-// QStringList: configured command-line arguments for plugin-backed viewers.
+// QStringList: configured command-line arguments for Legacy-contract DLL plugins (unset for canonical packages).
 inline constexpr const char *kKeyPluginCmd = "plugin_cmd";
 
-// QVariantMap: optional one-shot context passed via VCT_LoadViewerWithContext.
+// QVariantMap: optional one-shot context passed via VCT_LoadViewerWithContext (not inherited by nested options).
 inline constexpr const char *kKeyViewerContext = "viewer_context";
 }  // namespace ViewOptionsKeys
 
-// Private implementation (inline, header-only)
+// Private implementation (inline, header-only).
+// Kept separate so ViewOptions keeps a stable ABI across host and plugins; add optional data to extras.
 class ViewOptionsPrivate {
 public:
     ViewOptionsPrivate() = default;
@@ -104,11 +115,14 @@ public:
     QVariantHash extras;
 };
 
+// Host-owned snapshot of one load request, passed as a borrowed pointer for the viewer's lifetime.
+// Do not copy by value: the implicit copy copies raw d_ptr, which dangles after host teardown.
 class ViewOptions {
 public:
     ViewOptions() = default;
 
     // Core field accessors
+    // Resolved path to load (for an archive entry, the resolved entry path rather than the container).
     QString path() const
     {
         return d_ptr->path;
@@ -118,6 +132,7 @@ public:
         d_ptr->path = path;
     }
 
+    // Lowercase extension used for selection; may come from MIME detection when the name has no extension.
     QString suffix() const
     {
         return d_ptr->suffix;
@@ -127,6 +142,7 @@ public:
         d_ptr->suffix = suffix;
     }
 
+    // Registered viewer identifier selected by the host (built-in name, plugin manifest id, or legacy plugin name).
     QString viewerType() const
     {
         return d_ptr->viewer_type;
@@ -136,6 +152,7 @@ public:
         d_ptr->viewer_type = type;
     }
 
+    // 0 = light, 1 = dark, -1 = unresolved when built (ViewerBase::updateTheme() delivers updates).
     int theme() const
     {
         return d_ptr->theme;
@@ -145,6 +162,7 @@ public:
         d_ptr->theme = theme;
     }
 
+    // Physical scale factor (96 DPI = 1.0); Seer disables Qt high-DPI scaling, so devicePixelRatioF() stays 1.
     qreal dpr() const
     {
         return d_ptr->dpr;
@@ -160,6 +178,7 @@ public:
     {
         return d_ptr->extras.value(key, defaultValue);
     }
+    // Host-side setter used to seed the property bag before load().
     void setProperty(const QString &key, const QVariant &value)
     {
         d_ptr->extras[key] = value;
@@ -177,5 +196,6 @@ public:
         return d_ptr->extras.keys();
     }
 
+    // Managed by host-side inline factories without exported symbols; opaque to viewers (never delete).
     ViewOptionsPrivate *d_ptr = nullptr;
 };

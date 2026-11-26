@@ -10,6 +10,10 @@
 #include <QSize>
 
 namespace seer {
+// Directory of the calling plugin DLL (without trailing separator; empty on failure).
+// Use this instead of QCoreApplication::applicationDirPath() to locate plugin-adjacent assets.
+// Must remain inline so VirtualQuery resolves the caller's own module image.
+// Requires UNICODE; paths exceeding MAX_PATH are silently truncated.
 inline QString getDLLPath()
 {
     MEMORY_BASIC_INFORMATION mbi = {};
