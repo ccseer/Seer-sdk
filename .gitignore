@@ -40,3 +40,4 @@ build/
 .vs/
 .idea/
 .vscode/
+CMakeUserPresets.json
