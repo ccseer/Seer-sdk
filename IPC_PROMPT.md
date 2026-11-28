@@ -2,7 +2,7 @@
 
 > For AI coding assistants. Use this document together with `seer/ipc.h` (`https://raw.githubusercontent.com/ccseer/Seer-sdk/refs/heads/main/seer/ipc.h`) as the source of truth when generating or reviewing Seer IPC code. If you do not have a local checkout of `Seer-sdk`, all mandatory Win32 constants, access masks, commands, and JSON-RPC schemas needed for basic integration are summarized below, and exact headers/examples are available under `https://raw.githubusercontent.com/ccseer/Seer-sdk/refs/heads/main/`. Do not invent protocol details.
 >
-> This document covers out-of-process IPC (Named Pipe JSON-RPC 2.0, `WM_COPYDATA` `6000/6001` JSON-RPC, Dynamic Explorer `4002/4003` registration, and legacy `WM_COPYDATA` commands). For in-process preview plugins, see [Seer-Plugins](https://github.com/ccseer/Seer-Plugins).
+> This document covers out-of-process IPC (Named Pipe JSON-RPC 2.0, `WM_COPYDATA` `6000/6001` JSON-RPC, Dynamic Explorer `4002/4003` registration, and legacy `WM_COPYDATA` commands). For preview plugins (Convert and DLL), see [Viewer_Plugin_PROMPT.md](Viewer_Plugin_PROMPT.md).
 
 ## AI workflow
 
@@ -11,11 +11,12 @@
    - **File-manager Spacebar integration (Dynamic Explorer)**: `SEER_REGISTER_EXPLORER (4002)` + `SEER_UNREGISTER_EXPLORER (4003)` + `SEER_CORE_READY` + `4000/4001`.
    - **Legacy / quick hotkey `WM_COPYDATA` commands**: `5000`, `5001`, `5004`-`5010` (`examples/legacy/` and `examples/autohotkey/seer.ahk`; see `seer/ipclegacyhelper.h`).
    - **Plugin package management (Named Pipe JSON-RPC 2.0)**: `seer.plugins.list/install/upgrade/remove` and `plugins.changed`; writes require a local `.zip` and are Named Pipe only.
-2. Read `seer/ipc.h` (and `seer/ipcv2helper.h` for C++ v2 pipe/explorer/6000 integration or `seer/ipclegacyhelper.h` for legacy `5000`–`5010`) and use their exact constants and `SEER_CLASS_NAME`.
-3. Never use `%USERPROFILE%/Documents/Seer/explorers/*.json`: Seer no longer reads explorer JSON files.
-4. For preview paths, send canonical absolute Windows paths (`file://` URI accepted by JSON-RPC `seer.preview.open`). For legacy Win32 path commands, send UTF-16LE with NUL terminator and byte-accurate `cbData`.
-5. Handle Seer not running, startup timing (`SEER_CORE_READY`), stale HWNDs, invalid/relative paths, `sessionId` lifetime (`-32002` across restarts), and license/active gates.
-6. Provide runnable code, dependencies, target bitness, and verification steps. Do not claim a test was run unless it was actually run.
+2. **Prefer `examples/win32_explorer_ipc/` first for C++/Win32 integrations**: When generating or reviewing Win32 file-manager or full-featured Seer IPC code, **prioritize `examples/win32_explorer_ipc/`** over minimal snippets (`cpp_explorer` / `cpp_ipc`). Its logic is cleanly decoupled from the Win32 UI, so you can reuse `async_pipe_client.h` + `seer_ipc_service.h` directly in production apps and inspect `ui/file_browser.h` + `ui/explorer_window.h`/`.cpp` for TreeView/ListView Spacebar integration.
+3. Read `seer/ipc.h` (and `seer/ipcv2helper.h` for C++ v2 pipe/explorer/6000 integration or `seer/ipclegacyhelper.h` for legacy `5000`–`5010`) and use their exact constants and `SEER_CLASS_NAME`.
+4. Never use `%USERPROFILE%/Documents/Seer/explorers/*.json`: Seer no longer reads explorer JSON files.
+5. For preview paths, send canonical absolute Windows paths (`file://` URI accepted by JSON-RPC `seer.preview.open`). For legacy Win32 path commands, send UTF-16LE with NUL terminator and byte-accurate `cbData`.
+6. Handle Seer not running, startup timing (`SEER_CORE_READY`), stale HWNDs, invalid/relative paths, `sessionId` lifetime (`-32002` across restarts), and license/active gates.
+7. Provide runnable code, dependencies, target bitness, and verification steps. Do not claim a test was run unless it was actually run.
 
 ## Win32 `WM_COPYDATA` Protocol
 
@@ -175,7 +176,8 @@ For window-based apps wanting JSON-RPC without opening a pipe:
 Raw base URL when working outside a local checkout: `https://raw.githubusercontent.com/ccseer/Seer-sdk/refs/heads/main/`
 
 - C++ Header Helpers: `seer/ipc.h`, `seer/ipcv2helper.h` (IPC v2 Named Pipe / `6000` / `4002`), `seer/ipclegacyhelper.h` (legacy `WM_COPYDATA` `5000`–`5010`)
-- C++ Dynamic Explorer: `examples/cpp_explorer/main.cpp`
+- C++ Full Win32 List/Tree Explorer + Complete IPC Sample: `examples/win32_explorer_ipc/` (`main.cpp`, `async_pipe_client.h`, `seer_ipc_service.h`, `ui/explorer_window.h`, `ui/explorer_window.cpp`, `ui/file_browser.h`, standalone `CMakeLists.txt`)
+- C++ Dynamic Explorer (minimal): `examples/cpp_explorer/main.cpp`
 - C++ Named Pipe Client: `examples/cpp_ipc/main.cpp`
 - Python Named Pipe Client: `examples/python/seer_ipc.py` (standard-library `ctypes`)
 - C#: `examples/csharp/SeerClient.cs`
@@ -184,6 +186,23 @@ Raw base URL when working outside a local checkout: `https://raw.githubuserconte
 - PowerShell: `examples/powershell/SeerIpc.ps1`
 - AutoHotkey (v2, legacy `WM_COPYDATA`): `examples/autohotkey/seer.ahk`
 - Legacy `WM_COPYDATA` (`5000`–`5010`) demos: `examples/legacy/`
+
+## Full Win32 List/Tree Explorer Reference (`examples/win32_explorer_ipc/`) — **Preferred Win32 Reference**
+
+When building a pure-Win32 file manager or testing the complete Seer IPC surface end-to-end, **prioritize `examples/win32_explorer_ipc/`** as the canonical reference implementation (and reuse its UI-decoupled logic headers directly):
+
+1. **Clean UI / Logic Separation**:
+   - `async_pipe_client.h` (`AsyncPipeClient`): pure Win32 overlapped Named Pipe JSON-RPC 2.0 client (`0x0012018B`, `SECURITY_SQOS_PRESENT | SECURITY_IDENTIFICATION | FILE_FLAG_OVERLAPPED`, session/owner SID verification, `PIPE_READMODE_MESSAGE`, dedicated reader thread with `WaitForMultipleObjects` + `CancelIoEx`) that demuxes `"id"`/`"result"`/`"error"` responses vs `"seer.event"` notifications.
+   - `seer_ipc_service.h` (`SeerIpcService`): pure Seer IPC business logic handling Named Pipe / `WM_COPYDATA 6000` transport switching, `4000`–`4003` + `SEER_CORE_READY`, all `seer.*` v2 JSON-RPC methods, JSON response parsing (`sessionId`, `events`, `actions`), and legacy `5000`–`5010` via `seer/ipclegacyhelper.h`.
+   - `ui/file_browser.h` (`FileBrowserModel`): zero-HWND filesystem enumeration, sorting, and active selection tracking.
+   - `ui/explorer_window.h` / `ui/explorer_window.cpp` (`ExplorerWindow`) + thin `main.cpp`: pure Win32 GUI shell (`WC_TREEVIEWW`, `WC_LISTVIEWW`, `WC_TABCONTROLW`, DPI layout, and `PostMessageW` marshaling).
+2. **Dual-pane Win32 Tree/List selection tracking (`ui/file_browser.h` + `ui/explorer_window.cpp`)**:
+   - `WC_TREEVIEWW` lazily expands folders on `TVN_ITEMEXPANDINGW` (storing `std::wstring*` in `lParam` and freeing it on `TVN_DELETEITEMW`) and populates `WC_LISTVIEWW` (`LVS_REPORT | LVS_SINGLESEL`) on `TVN_SELCHANGEDW`.
+   - `FileBrowserModel` maintains a single active selection updated by `TVN_SELCHANGEDW`, `LVN_ITEMCHANGED`, and `NM_SETFOCUS` so `WM_COPYDATA` `SEER_REQUEST_PATH (4000)` always replies synchronously within 150 ms via `seer::v2::replyExplorerPath(..., 150)` (`4001`) regardless of whether focus is in the TreeView or ListView.
+3. **Lifecycle, restarts, and UIPI (`seer_ipc_service.h` + `ui/explorer_window.cpp`)**:
+   - Register `topHwnd` with `SEER_REGISTER_EXPLORER (4002)` on startup, unregister with `4003` in `WM_DESTROY`, handle `RegisterWindowMessageW(SEER_CORE_READY_MSG)` to re-register and reconnect the Named Pipe when Seer starts or restarts, and call `ChangeWindowMessageFilterEx` for `WM_COPYDATA` and `SEER_CORE_READY` if your host may run elevated.
+4. **Standalone static-CRT build (no Qt or extra DLLs)**:
+   - Uses `/MT` (`MSVC_RUNTIME_LIBRARY` `MultiThreaded`) and links only built-in Windows system libraries (`user32`, `gdi32`, `comctl32`, `advapi32`, `shell32`, `comdlg32`, `ole32`): `cmake -S examples/win32_explorer_ipc -B build_win32_ipc && cmake --build build_win32_ipc --config Release`.
 
 ## Anti-hallucination checklist
 
