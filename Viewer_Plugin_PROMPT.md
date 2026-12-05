@@ -37,8 +37,7 @@ Process preview plugins run an external executable or interpreter + script via c
 #### Command Line Placeholders:
 - `${input_file}`: Absolute path of the source file to preview.
 - `${output_file}`: Host-assigned output base path **without extension** (`<requestDir>/<md5>`). Append the target suffix in `arguments` (e.g. `"${output_file}.html"`).
-- `${no_cache}`: Accepted as a token in Preview arguments (stripped before launch) or set via boolean `"no_cache": true` in the Canonical v1 manifest. In Legacy Convert, it disables reuse of cached output and uses the auto-delete temp directory; in Canonical v1 Process Preview, each load already runs in a fresh per-request temp directory that is deleted when the viewer closes, so `no_cache` is effectively a no-op there.
-- **Other universal placeholders**: `${use_backslash}` (must be a standalone argument; stripped before launch), `${seer_dir}` (native separators, no trailing separator), `${seer_exe}`, `${seerviewer_exe}`, `${7z}`, `${theme}` (`dark` | `light`), `${lang}` (BCP-47 tag).
+- **Other universal placeholders**: `${seer_dir}` (native separators, no trailing separator), `${seer_exe}`, `${seerviewer_exe}`, `${7z}`, `${theme}` (`dark` | `light`), `${lang}` (BCP-47 tag). Path separators in expanded paths follow the **Use backslashes in file paths** option in the plugin settings.
 - **Forbidden for Preview**: `${output_dir}` (rejected at manifest load time). `${screenshot}` is Control-only.
 
 ---
