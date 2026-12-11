@@ -281,7 +281,7 @@ When implementing a plugin from a user request, the AI Agent must:
    - Select Process (Convert) or DLL based on format, interactivity, performance needs, and available toolchain. State the choice and a brief technical reason before implementation.
 3. **Deliver the Complete Plugin**:
    - Create the plugin in a new, appropriately named directory without modifying Seer itself.
-   - Include every required source file, `plugin.json`, `README.md` (or `PACKAGE_README.md` staged as `README.md`), assets, representative sample, and build configuration. Do not stop at a plan or isolated snippets.
+   - Include every required source file, `plugin.json`, assets, a representative sample, and build configuration. A package `README.md` (or `PACKAGE_README.md` staged as `README.md`) is required only when the plugin declares `arguments` or exposes configurable options; DLL preview plugins that accept no arguments keep their README in the source tree and do not stage one into the package. Do not stop at a plan or isolated snippets.
 4. **Verify the Result**:
    - Run every applicable check in the validation checklist below and report exact commands and results.
    - When a compatible Seer installation is available, install the plugin and complete an in-app preview smoke test with the representative sample; otherwise state explicitly that in-app verification remains outstanding.
@@ -309,7 +309,7 @@ $LASTEXITCODE
 - Confirm **no output or temporary files are written next to the source input file**.
 
 ### 3. Packaging (Canonical v1 Flat Root ZIP)
-Stage only runtime files (`plugin.json`, binary/DLL/script, `README.md`, and required assets — never source or build trees) into a clean `dist/` folder, then pack from **inside** `dist/` with an absolute archive path:
+Stage only runtime files (`plugin.json`, binary/DLL/script, `README.md` only when the package declares arguments or options, and required assets — never source or build trees) into a clean `dist/` folder, then pack from **inside** `dist/` with an absolute archive path:
 ```powershell
 Push-Location dist
 7z a -tzip -mx=9 "C:\Output\my-viewer-plugin-1.0.0.zip" *
@@ -322,7 +322,7 @@ Pop-Location
 - Verify installation via **Seer Settings > Viewers > Local > +** (or via IPC `seer.plugins.install`).
 
 ### 4. Dependency Declaration & HTML Sanitization
-- Document any external runtime in `README.md` (prefer self-contained `.exe` or bundled runtime).
+- Document any external runtime in the repository README, and in the staged package `README.md` when one is required (prefer self-contained `.exe` or bundled runtime).
 - If generating HTML output, escape/sanitize all untrusted data extracted from source files before embedding it into the HTML template.
 
 ---
