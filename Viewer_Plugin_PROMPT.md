@@ -5,7 +5,8 @@
 ## 🔗 Reference Links
 
 - **Official Plugin Development Docs**: [https://1218.io/docs/seer/create-plugin.html#viewers](https://1218.io/docs/seer/create-plugin.html#viewers)
-- **Existing Plugins List (for reference)**: [https://github.com/stars/ccseer/lists/plugins](https://github.com/stars/ccseer/lists/plugins)
+- **Canonical v1 DLL Reference Projects**: [CertViewer](https://github.com/ccseer/CertViewer), [PatchViewer](https://github.com/ccseer/PatchViewer)
+- **Preview Plugins Collection**: [https://github.com/stars/ccseer/lists/plugins](https://github.com/stars/ccseer/lists/plugins)
 - **Seer SDK Repository**: [https://github.com/ccseer/Seer-sdk](https://github.com/ccseer/Seer-sdk)
 - **Control Plugins Repository**: [https://github.com/ccseer/Seer-Controls](https://github.com/ccseer/Seer-Controls)
 - **Property Plugins Repository**: [https://github.com/ccseer/Seer-Properties](https://github.com/ccseer/Seer-Properties)
@@ -14,7 +15,7 @@
 
 ## 🛠️ Plugin Architecture Overview
 
-Seer supports two preview plugin backends: **Process (Convert) Plugins** (`backend: "process"`) and **DLL Plugins** (`backend: "dll"`). New packages **must** use the **Canonical v1** manifest contract (`schema_version: 1`, `capabilities: ["preview"]`), which is required for IPC installation (`seer.plugins.install`) and unified package management.
+Seer supports two preview plugin backends: **Process (Convert) Plugins** (`backend: "process"`) and **DLL Plugins** (`backend: "dll"`). New packages **must** use the **Canonical v1** manifest contract (`schema_version: 1`, `capabilities: ["preview"]`), which is required for IPC installation (`seer.plugins.install`) and unified package management (Seer remains backward-compatible with older existing plugins whose `plugin.json` uses the legacy format).
 
 ### 1. Process (Convert) Plugins (`backend: "process"`)
 Process preview plugins run an external executable or interpreter + script via command line. The helper parses `${input_file}`, converts it to a format Seer natively displays, and exits; Seer then locates `<output-base>.*` (newest file first) and hands it to the highest-priority built-in viewer supporting that suffix (such as HTML/Markdown, PNG/JPG/WebP/SVG, PDF, TXT/JSON/XML/code, or media; other convert plugins are excluded to prevent recursion).
@@ -29,7 +30,7 @@ Process preview plugins run an external executable or interpreter + script via c
 
 > [!IMPORTANT]
 > **Script Execution and Runtimes:**
-> - In Canonical v1 (`backend: "process"`), `command` is always required and must resolve to a Windows executable (`.exe`, `.com`, `.bat`, or `.cmd`); the host does **not** automatically wrap `.ps1` files (automatic `.ps1` wrapping exists only in the Legacy Convert / `user_control_v1` paths). For PowerShell scripts in Canonical v1 Preview, explicitly set `"command": "powershell.exe"` with `"arguments": ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", "convert.ps1", ...]` and **do not** set `interpreter` (because `interpreter.entry` is prepended at `argv[1]` before `arguments`, which would place the `.ps1` path ahead of `-ExecutionPolicy`).
+> - In Canonical v1 (`backend: "process"`), `command` is always required and must resolve to a Windows executable (`.exe`, `.com`, `.bat`, or `.cmd`); the host does **not** automatically wrap `.ps1` files. For PowerShell scripts, explicitly set `"command": "powershell.exe"` with `"arguments": ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", "convert.ps1", ...]` and **do not** set `interpreter` (because `interpreter.entry` is prepended at `argv[1]` before `arguments`, which would place the `.ps1` path ahead of `-ExecutionPolicy`).
 > - Use `interpreter: { "kind": "<name>", "entry": "<relative-script>" }` alongside `command` only for runtimes that accept the script path as `argv[1]` (such as `python.exe` or `node.exe`). Never assume Seer selects an interpreter from `.py`/`.js`/`.ps1` extensions automatically.
 > - When `command` is a `.cmd` or `.bat` script, the host rejects launch if `command`, `interpreter.entry`, or any argument contains shell metacharacters (`&`, `|`, `<`, `>`, `"`, `\r`, `\n`).
 > - Prefer delivering a standalone `.exe` (or bundling the runtime inside the package root) so end users do not need external toolchains.
@@ -48,21 +49,29 @@ Native C++/Qt dynamic link libraries (`.dll`) loaded in-process by Seer using `Q
 #### Technical Specifications:
 - **Language Standard**: C++17
 - **Framework**: Qt 6.8 (Do not use Qt 6.9+ APIs)
-- **Compiler & Runtime**: MSVC 2022 (x64), **Release** build with dynamic CRT (`/MD`, Qt default). Debug builds or static CRT (`/MT`) fail `QPluginLoader::load()` or mismatch Seer's Qt 6.8 runtime.
+- **Compiler & Runtime**: MSVC 2022 (x64), **Release** (or **RelWithDebInfo**) build with dynamic CRT (`/MD`, Qt default). Debug builds (`/MDd`) or static CRT (`/MT`) fail `QPluginLoader::load()` or mismatch Seer's Qt 6.8 runtime.
 - **Build System**: CMake 3.22+ with `CMAKE_AUTOMOC ON`. Put `Q_OBJECT` classes in a header file (or append `#include "<file>.moc"` at the bottom of a single `.cpp`).
 - **Dependencies**: Do **not** bundle Qt DLLs (`Qt6Core.dll`, `Qt6Widgets.dll`, etc.) inside the package; Seer loads your plugin in-process. Any third-party native DLLs placed beside your plugin DLL are resolved automatically via `SetDllDirectoryW`.
-- **Minimum App Version**: Canonical v1 manifests require a 3-segment `appMinVersion` (use `"4.5.10"`+ for Canonical v1 packages; Legacy SDK v3 DLLs use `"4.2.9"`+).
+- **Minimum App Version**: Canonical v1 manifests require a 3-segment `appMinVersion` (use `"4.5.10"`+).
 
 #### Essential SDK Interfaces (defined in `seer/viewerbase.h` and `seer/viewoption.h`):
 1. **`ViewerBase`** (inherits `QWidget`): Base class for one preview instance (strictly one instance per file; never reused for a different path). Override:
-   - `QString name() const override`: Non-empty viewer display/diagnostic name.
-   - `QSize getContentSize() const override`: Natural content size in device pixels (final when `VCV_Loaded` is emitted).
+   - `QString name() const override`: Non-empty viewer display/diagnostic name (must **not** return `"Unknown"`, which the host reserves for its fallback viewer).
+   - `QSize getContentSize() const override`: Natural content size in device pixels (final when `VCV_Loaded` is emitted; Seer disables Qt high-DPI scaling, so scale manually by `options()->dpr()`). If `options()->property(ViewOptionsKeys::kKeySizeTarget).toSize()` is valid and non-empty, return it directly and do **not** emit `VCT_ResizeWindow`; otherwise clamp preferred size with `kKeySizeMin` and `kKeySizeMax`.
    - `void loadImpl(QBoxLayout *layout_content, QHBoxLayout *layout_control_bar) override`: Populate `layout_content` and optionally add viewer buttons to `layout_control_bar` (do not reparent host chrome).
-   - Optional overrides: `loadFileInfo()` (emit `VCT_AppendProperty`), `onCopyTriggered()`, `updateDPR(qreal dpr)`, `updateTheme(int theme)` (`0` = light, `1` = dark).
-   - Access load parameters via borrowed `options()` (valid from `load()` until destruction; **never** copy `ViewOptions` by value). Read `options()->path()`, `options()->suffix()`, `options()->theme()`, `options()->dpr()`, and optional properties via `options()->property(ViewOptionsKeys::kKey...)` (note: `kKeyPluginMeta`, `kKeyPluginVersion`, and `kKeyPluginCmd` are populated only for Legacy-contract DLL plugins and are unset for Canonical v1 packages).
+   - Optional overrides: `loadFileInfo()` (emit `VCT_AppendProperty` with `QVariant::fromValue(QVector<QPair<QString, QString>>{...})`), `onCopyTriggered()`, `updateDPR(qreal dpr)`, `updateTheme(int theme)` (`0` = light, `1` = dark).
+   - Access load parameters via borrowed `options()` (valid from `load()` until destruction; **never** copy `ViewOptions` by value): `path()`, `suffix()`, `theme()`, `dpr()`, and `property(ViewOptionsKeys::kKey...)` (`kKeySizeTarget`, `kKeySizeMax`, `kKeySizeMin`, `kKeyIsMainWnd`, `kKeyWndIndex`, `kKeyViewerContext`, `kKeyPluginMeta`, `kKeyPluginVersion`, `kKeyPluginCmd`).
    - Emit `sigCommand(VCT_StateChange, VCV_Loaded)` when ready or `sigCommand(VCT_StateChange, VCV_Error)` on failure.
 2. **`ViewerPluginInterface`** with `ViewerPluginInterface_iid` (`"seer.plugin.interface.preview/3"`):
-   - Export via `Q_OBJECT`, `Q_INTERFACES(ViewerPluginInterface)`, and `Q_PLUGIN_METADATA(IID ViewerPluginInterface_iid)`.
+   - Export via `Q_OBJECT`, `Q_INTERFACES(ViewerPluginInterface)`, and `Q_PLUGIN_METADATA(IID ViewerPluginInterface_iid)` (Seer reads `plugin.json` from disk and inspects only `IID` in Qt plugin metadata, so `FILE` is optional; if supplied, pass a path relative to the header, e.g. `FILE "../bin/plugin.json"`).
+
+#### DLL Host Runtime Rules & Pitfalls:
+- **Error timing (`VCV_Error` vs `VCV_Loaded`)**: The host accepts `VCV_Error` **only while the viewer is still pending** (before `VCV_Loaded` is emitted). Once `VCV_Loaded` promotes the viewer, any subsequent `VCV_Error` is ignored. Complete whole-file validation before emitting `VCV_Loaded`, and render post-load failures (e.g., failed password decryption) inline.
+- **Built-in viewer fallback (`VCT_LoadViewerWithNewType`)**: Valid built-in target names are `"Text"`, `"Unknown"`, `"Image"`, `"Media"`, `"PDF"`, `"Web"`, and `"Folder"`. If your plugin exclusively claims an extension, `VCV_Error` falls back to `"Unknown"` (properties view), not `"Text"`; emit `VCT_LoadViewerWithNewType` with `"Text"` when plain-text fallback is needed. Because the host dispatches `VCT_LoadViewerWithNewType` after a ~200 ms delay, emitting it while still pending (without emitting `VCV_Loaded`) switches directly without flashing a blank window.
+- **Theme, DPI, `loadFileInfo()`, and language**: `options()->theme()` may be `-1` during `loadImpl()`; initialize safely (e.g., light) and make `updateTheme(int)` / `updateDPR(qreal)` idempotent (they can arrive while hidden). The host calls `loadFileInfo()` once right after `VCV_Loaded`; if async parsing finishes after `VCV_Loaded`, call `loadFileInfo()` on the GUI thread once ready. DLL plugins receive no `${lang}` injection and no SDK color palette constants—keep UI strings in English (or load `.qm` via `seer::getDLLPath()`) and supply your own theme colors.
+- **Host shortcuts (`Ctrl+W`, `Esc`, `Ctrl+C`)**: The host preview frame binds `Ctrl+W`, `Esc`, and `Ctrl+C` (routed to `onCopyTriggered()`). Avoid conflicting bindings, and in `onCopyTriggered()` check `QApplication::focusWidget()` so focused `QLineEdit` inputs (search/password fields) keep normal copy behavior.
+- **Background threads & hot-unload safety**: Seer unloads plugin DLLs via `QPluginLoader::unload()`. Do **not** use `QThread` for cancellable/detachable background work (`QThread::run()` runs under `Qt6Core.dll` frames and cannot safely exit via `FreeLibraryAndExitThread`). For detachable workers, use Win32 `CreateThread` with `GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS, ...)` to add a module reference until `FreeLibraryAndExitThread(hMod, 0)` at thread exit (do **not** pass `GET_MODULE_HANDLE_EX_FLAG_PIN`, which blocks hot-unload), guard the `QObject *receiver` pointer with a mutex (no cross-thread `QPointer`), and always `CloseHandle(hThread)` after bounded wait or detach.
+- **Writable settings**: Do not assume `seer::getDLLPath()` is writable (e.g., under `Program Files`). Probe writability or use `QStandardPaths::AppDataLocation` (plugin-specific subfolder) and commit to a single resolved source per process so reads and writes never diverge.
 
 #### Minimal SDK v3 DLL Skeleton:
 ```cpp
@@ -107,12 +116,25 @@ set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_AUTOMOC ON)
 
-set(SEER_SDK_DIR "${CMAKE_CURRENT_SOURCE_DIR}/path/to/Seer-sdk")
 find_package(Qt6 6.8 REQUIRED COMPONENTS Widgets)
+
+# Use sibling Seer-sdk checkout if present, otherwise fetch a pinned commit SHA.
+set(SEER_SDK_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../Seer-sdk")
+if(NOT EXISTS "${SEER_SDK_DIR}/seer/viewerbase.h")
+    include(FetchContent)
+    FetchContent_Declare(SeerSdk
+        GIT_REPOSITORY https://github.com/ccseer/Seer-sdk.git
+        GIT_TAG        <pinned-commit-sha>
+    )
+    FetchContent_MakeAvailable(SeerSdk)
+    set(SEER_SDK_DIR "${seersdk_SOURCE_DIR}")
+endif()
+
 # List seer/viewerbase.h as a source so AUTOMOC generates moc for ViewerBase (header-only Q_OBJECT).
 add_library(MyViewer MODULE myviewer.h myviewer.cpp "${SEER_SDK_DIR}/seer/viewerbase.h")
 target_include_directories(MyViewer PRIVATE "${SEER_SDK_DIR}")
 target_link_libraries(MyViewer PRIVATE Qt6::Widgets)
+set_target_properties(MyViewer PROPERTIES OUTPUT_NAME "MyViewer" SUFFIX ".dll" PREFIX "")
 ```
 
 ---
@@ -130,8 +152,8 @@ Every Canonical v1 plugin must place a strictly valid `plugin.json` in its packa
 | Field Name | Type | Presence | Description |
 | :--- | :--- | :--- | :--- |
 | `schema_version` | Integer | **Required** | Must be `1`. |
-| `id` | String | **Required** | Reverse-domain ID matching `^[a-z0-9]([a-z0-9_-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9_-]*[a-z0-9])?)+$` (e.g. `"io.1218.seer.ipynb-viewer"`). |
-| `name` | String | **Required** | Non-empty user-facing display name. |
+| `id` | String | **Required** | Reverse-domain ID matching `^[a-z0-9]([a-z0-9_-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9_-]*[a-z0-9])?)+$` (e.g. `"io.1218.seer.ipynb-viewer"`). Must not be `"_deleted"`. |
+| `name` | String | **Required** | Non-empty user-facing display name (must not be `"_deleted"`). |
 | `version` | String | **Required** | Semver string (e.g. `"1.0.0"`). |
 | `appMinVersion` | String | **Required** | Three-segment version string `major.minor.patch` (e.g. `"4.5.10"`). Must use camelCase `appMinVersion` (`app_min_version` is rejected). |
 | `backend` | String | **Required** | `"process"` or `"dll"`. |
@@ -149,9 +171,9 @@ Every Canonical v1 plugin must place a strictly valid `plugin.json` in its packa
 | Field Name | Type | Backend | Description |
 | :--- | :--- | :--- | :--- |
 | `command` | String | **Process (Required)** | Executable filename relative to package root, or `${seer_exe}` / `${seerviewer_exe}` / `${7z}`. Rejected for `dll`. |
-| `arguments` | Array | Process (Optional) | String array of CLI arguments (e.g. `["--input", "${input_file}", "--output", "${output_file}.html"]`). Rejected for `dll`. |
+| `arguments` | Array | Process / DLL (Optional) | String array of arguments (e.g. `["--input", "${input_file}", "--output", "${output_file}.html"]` for Process, or option flags for DLL passed via `ViewOptionsKeys::kKeyPluginCmd`). |
 | `interpreter` | Object | Process (Optional) | `{ "kind": "<runtime>", "entry": "<relative-path>" }`. `entry` must exist inside package root and is prepended before `arguments`. Rejected for `dll`. |
-| `no_cache` | Boolean | Process (Optional) | `true` disables output reuse (`default: false`; no-op on DLL, and Canonical v1 Process Preview already isolates each load per request). Preview-only; rejected if declared at root of a multi-capability manifest. |
+| `no_cache` | Boolean | Process (Optional) | `true` disables output reuse (`default: false`; accepted as a no-op on DLL, and Canonical v1 Process Preview already isolates each load per request). Preview-only; rejected if declared at root of a multi-capability manifest. |
 | `timeout_ms` | Integer | Process (Optional) | Timeout in milliseconds (`>= -1`; `-1` disables timeout). Rejected for `dll`. |
 | `success_exit_codes` | Array | Process (Optional) | Non-empty array of integer exit codes indicating success (default `[0]`). Rejected for `dll`. |
 | `entry` | String | **DLL (Required)** | Relative `.dll` path inside package root (must exist and end with `.dll`). |
@@ -239,9 +261,9 @@ Every Canonical v1 plugin must place a strictly valid `plugin.json` in its packa
 ```json
 {
   "schema_version": 1,
-  "id": "io.1218.seer.json-tree-viewer",
-  "name": "JsonTreeViewer",
-  "description": "Interactive tree viewer for JSON files.",
+  "id": "io.1218.seer.patch-viewer",
+  "name": "PatchViewer",
+  "description": "Structured diff viewer for .patch/.diff files with file tree and inline word-level changes.",
   "version": "1.0.0",
   "appMinVersion": "4.5.10",
   "backend": "dll",
@@ -249,24 +271,17 @@ Every Canonical v1 plugin must place a strictly valid `plugin.json` in its packa
     "preview"
   ],
   "extensions": [
-    "json"
+    "patch",
+    "diff",
+    "rej"
   ],
   "invocations": {
     "preview": {
-      "entry": "JsonTreeViewer.dll"
+      "entry": "PatchViewer.dll"
     }
   }
 }
 ```
-
----
-
-## 🕰️ Legacy Compatibility Format (Read-Only Reference)
-
-Seer still reads pre-Canonical manifests (`type`, `roles`, `entry`, `formats`, `args`) for backward compatibility, **but new plugins should not use this format** (IPC `seer.plugins.install` rejects Legacy packages).
-
-- **Required fields**: `name`, `version`, `type` (`"convert"` or `"dll"`), `roles` (`["viewer"]`), `entry` (relative executable/script/DLL), `formats` (lowercase extensions without leading dots), `appMinVersion` (at least `"3.9.10"` — e.g. `"4.1.3"` for Convert or `"4.2.9"` for SDK v3 DLL; if missing or below `"3.9.10"`, Seer routes the manifest through an older pre-3.9.10 legacy parser), and `args` (required non-empty array for `"convert"`; optional config array passed via `ViewOptionsKeys::kKeyPluginCmd` for `"dll"`).
-- **Packaging difference**: Canonical v1 archives always use a **flat root** (`plugin.json` at the root of the `.zip`). Legacy online-catalog Convert archives historically wrapped files inside `<archive-name>/`; never mix flat and nested entries, and always use a flat root for Canonical v1 packages.
 
 ---
 
@@ -281,7 +296,7 @@ When implementing a plugin from a user request, the AI Agent must:
    - Select Process (Convert) or DLL based on format, interactivity, performance needs, and available toolchain. State the choice and a brief technical reason before implementation.
 3. **Deliver the Complete Plugin**:
    - Create the plugin in a new, appropriately named directory without modifying Seer itself.
-   - Include every required source file, `plugin.json`, assets, a representative sample, and build configuration. A package `README.md` (or `PACKAGE_README.md` staged as `README.md`) is required only when the plugin declares `arguments` or exposes configurable options; DLL preview plugins that accept no arguments keep their README in the source tree and do not stage one into the package. Do not stop at a plan or isolated snippets.
+   - Include every required source file, `plugin.json`, assets, a representative sample, and build configuration. A package `README.md` (or `PACKAGE_README.md` staged as `README.md`) is required only when the plugin declares `arguments`; DLL preview plugins that take no `arguments` keep their README in the source tree and do not stage one into the package. Do not stop at a plan or isolated snippets.
 4. **Verify the Result**:
    - Run every applicable check in the validation checklist below and report exact commands and results.
    - When a compatible Seer installation is available, install the plugin and complete an in-app preview smoke test with the representative sample; otherwise state explicitly that in-app verification remains outstanding.
@@ -291,8 +306,8 @@ When implementing a plugin from a user request, the AI Agent must:
 ## 🤖 Validation, Packaging & Safety Checklist
 
 ### 1. Strict Metadata Verification
-- Parse `plugin.json` with a strict JSON parser (e.g. Python `json.loads`) to confirm zero syntax errors, comments, or trailing commas.
-- Confirm `id` matches the reverse-domain regex, `appMinVersion` has 3 segments (`major.minor.patch`), and `extensions` entries are lowercase without leading dots or `${type_*}` tokens.
+- Parse `plugin.json` (max 4 MiB) with a strict JSON parser (e.g. Python `json.loads`) to confirm zero syntax errors, comments, or trailing commas.
+- Confirm `id` matches the reverse-domain regex, neither `id` nor `name` is `"_deleted"`, `appMinVersion` has 3 segments (`major.minor.patch`), and `extensions` entries are lowercase without leading dots or `${type_*}` tokens.
 - Confirm `command` / `entry` / `interpreter.entry` match actual files in the package root.
 
 ### 2. Sandbox Testing (Process Plugins)
@@ -308,8 +323,12 @@ $LASTEXITCODE
 ```
 - Confirm **no output or temporary files are written next to the source input file**.
 
+### 2b. Build & Dependency Check (DLL Plugins)
+- Build in `Release` (or `RelWithDebInfo`) with dynamic CRT (`/MD`); run unit tests (`ctest`) if provided.
+- Confirm no `Qt6*.dll` or `.pdb` files are placed into the staging directory (only `plugin.json`, `<Plugin>.dll`, and required non-Qt runtime dependencies).
+
 ### 3. Packaging (Canonical v1 Flat Root ZIP)
-Stage only runtime files (`plugin.json`, binary/DLL/script, `README.md` only when the package declares arguments or options, and required assets — never source or build trees) into a clean `dist/` folder, then pack from **inside** `dist/` with an absolute archive path:
+Stage only runtime files (`plugin.json`, binary/DLL/script, `README.md` only when the package declares `arguments`, and required assets — never source or build trees) into a clean `dist/` folder, then pack from **inside** `dist/` with an absolute archive path:
 ```powershell
 Push-Location dist
 7z a -tzip -mx=9 "C:\Output\my-viewer-plugin-1.0.0.zip" *

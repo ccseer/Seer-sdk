@@ -78,13 +78,13 @@ inline constexpr const char *kKeySizeMin = "size_min_viewer";
 // Invalid/empty for content-driven sizing (Auto/AutoBounded). Overrides kKeySizeMax / kKeySizeMin when valid.
 inline constexpr const char *kKeySizeTarget = "size_target_viewer";
 
-// QVariantMap: host-populated plugin metadata for Legacy-contract DLL plugins (unset for canonical packages).
+// QVariantMap: host-projected plugin metadata for DLL plugins (extension_id, name, type, version, package_root, etc.).
 inline constexpr const char *kKeyPluginMeta = "plugin_meta";
 
-// int: negotiated preview plugin interface version (e.g. 2 or 3) for Legacy-contract DLL plugins (unset for canonical packages).
+// int: negotiated preview plugin interface version (e.g. 3) for DLL plugins.
 inline constexpr const char *kKeyPluginVersion = "plugin_version";
 
-// QStringList: configured command-line arguments for Legacy-contract DLL plugins (unset for canonical packages).
+// QStringList: configured arguments from plugin.json for DLL plugins (empty if omitted).
 inline constexpr const char *kKeyPluginCmd = "plugin_cmd";
 
 // QVariantMap: optional one-shot context passed via VCT_LoadViewerWithContext (not inherited by nested options).

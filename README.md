@@ -9,6 +9,6 @@ The Seer SDK exposes two interfaces for integrating with [Seer](https://1218.io)
 
 The documentation page holds the instruction you give an AI coding agent; the contract file here is what that instruction points at.
 
-C++ headers for both interfaces are in [`seer/`](seer/): the IPC protocol constants and the DLL plugin ABI. Runnable IPC samples are in [`examples/`](examples/); preview plugin samples are in [Seer-plugins](https://github.com/ccseer/Seer-plugins), and DLL reference projects are listed on the [documentation page](https://1218.io/docs/seer/create-plugin.html#viewers).
+C++ headers for both interfaces are in [`seer/`](seer/): the IPC protocol constants and the DLL plugin ABI. Runnable IPC samples are in [`examples/`](examples/); Canonical v1 DLL viewer reference projects include [CertViewer](https://github.com/ccseer/CertViewer) and [PatchViewer](https://github.com/ccseer/PatchViewer), and additional preview plugin samples are in [Seer-plugins](https://github.com/ccseer/Seer-plugins) and on the [documentation page](https://1218.io/docs/seer/create-plugin.html#viewers).
 
 Issues: https://github.com/ccseer/Seer/issues
